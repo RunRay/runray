@@ -1,5 +1,33 @@
 # runray
 
+## 0.1.0-alpha.7
+
+### Minor Changes
+
+- 2d129c5: runray now needs Node.js 22.22 or newer, up from 22.0. The file watcher behind `runray view` moves to chokidar 6, which requires that version. On Windows and macOS it now watches session folders with one native recursive watcher instead of one per directory.
+- 19ae176: The Time tab is now called Time & Tools, and it shows which programs a session ran, not only which harness tools. Shell commands are read when the session is parsed: `cd web && pnpm exec vitest run | tail -20` counts as `vitest`, so `docker`, `git` and `cargo` get rows of their own instead of hiding inside `Bash`. The command text is never stored. What is kept is the program's id from a fixed list, its subcommand and the kind of work it was.
+  
+  - A bar splits summed tool time by activity, such as test, build or search. Selecting a part narrows the tool table to it.
+  - The tool table ranks tools by total time and can be re-sorted by p95 or by calls. It filters by family, and a row with subcommands expands to them. MCP tools roll up to their server.
+  - The wall-clock strip has a fifth segment, "waiting on you", for questions and plan approvals that sat unanswered.
+  - When one command ran several tools, its time counts for one of them and is marked as shared on the others.
+  - Agent delegations are listed apart, with the time their subagent actually ran.
+  - Hooks from Claude Code sessions are listed apart too: each hook that failed or was cancelled, how long it ran and which tool its command started. A hook that succeeds leaves no record in the transcript, so only failed and cancelled runs are shown, and the view says so.
+  
+  With `--redact` and in sanitized exports the tool ids stay, so a shared report keeps its rows. Names outside the fixed list, such as your own scripts, are removed and appear as one "other command" row. A redacted report therefore now shows which well-known tools a session used.
+
+### Patch Changes
+
+- 28584e0: A duration no longer reads `1m 60s`, `60s` or `1000ms` when its smaller unit rounds up. It now rolls over to `2m 0s`, `1m 0s` and `1.0s`.
+- f3341aa: Claude Code sessions no longer lose a record whose text contains the Unicode line separator (U+2028) or paragraph separator (U+2029). Such a record was read as two broken lines and dropped with two "unparseable JSONL line" warnings, which removed that call's tokens and cost or left a tool call shown as still running.
+- 71aee6a: The `%win` button is gone. In its place, the period filter offers the window since your last usage-limit reset, labelled with its start, such as "Since Mon 00:00". Every dashboard figure, ranking and chart follows it, and the trend compares it with the window before it. The window comes from `limitWindow` in `runray.config.json` and defaults to 7 days from Monday 00:00. A link to it carries `period=reset`.
+  
+  With a budget for the unit the figures lead with (`budgetTokens` or `budgetUSD` in the same block), the headline shows how much of the window it used, for example "485k of 600k tokens ≈81% used (est.)". A bar shows the share and marks an overrun. Without a budget no percentage appears. The window and budgets are now set only in `runray.config.json`. If you set them in the old `%win` settings, set them again there, because those browser-only settings are deleted.
+  
+  The run Cost view no longer shows a "% of window" figure.
+- eb3800c: The Errors tab groups a failed shell command by the program it ran (`pnpm run · test`, `git push`) instead of by `Bash`, and a failure counts as recovered only when that program ran again and succeeded. Before, any later shell command counted, so a failed test run followed by an `ls` read as recovered.
+- 397d069: The dashboard's tool-errors note names the program that failed most, such as `worst: pnpm failed 23×`, instead of the shell it ran in (`worst: Bash failed 41×`). Sessions recorded before shell commands were classified still count under the tool name.
+
 ## 0.1.0-alpha.6
 
 ### Patch Changes
