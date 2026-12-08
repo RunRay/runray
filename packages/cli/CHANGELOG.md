@@ -5,7 +5,7 @@
 ### Minor Changes
 
 - 2d129c5: runray now needs Node.js 22.22 or newer, up from 22.0. The file watcher behind `runray view` moves to chokidar 6, which requires that version. On Windows and macOS it now watches session folders with one native recursive watcher instead of one per directory.
-- 19ae176: The Time tab is now called Time & Tools, and it shows which programs a session ran, not only which harness tools. Shell commands are read when the session is parsed: `cd web && pnpm exec vitest run | tail -20` counts as `vitest`, so `docker`, `git` and `cargo` get rows of their own instead of hiding inside `Bash`. The command text is never stored. What is kept is the program's id from a fixed list, its subcommand and the kind of work it was.
+- 19ae176: The Time tab is now called Time & Tools, and it shows which programs a session ran, not only which harness tools. Shell commands are read when the session is parsed: `cd web && pnpm exec vitest run | tail -20` counts as `vitest`, so `docker`, `git` and `cargo` get rows of their own instead of hiding inside `Bash`. The command text is never stored. What is kept is the program's id from a fixed list, its subcommand and the kind of work it was. Without `--redact`, the name of a program outside that list and the name of a script or task are kept too, such as `db:reset` from `npm run db:reset`.
   
   - A bar splits summed tool time by activity, such as test, build or search. Selecting a part narrows the tool table to it.
   - The tool table ranks tools by total time and can be re-sorted by p95 or by calls. It filters by family, and a row with subcommands expands to them. MCP tools roll up to their server.
@@ -25,7 +25,7 @@
   With a budget for the unit the figures lead with (`budgetTokens` or `budgetUSD` in the same block), the headline shows how much of the window it used, for example "485k of 600k tokens ≈81% used (est.)". A bar shows the share and marks an overrun. Without a budget no percentage appears. The window and budgets are now set only in `runray.config.json`. If you set them in the old `%win` settings, set them again there, because those browser-only settings are deleted.
   
   The run Cost view no longer shows a "% of window" figure.
-- eb3800c: The Errors tab groups a failed shell command by the program it ran (`pnpm run · test`, `git push`) instead of by `Bash`, and a failure counts as recovered only when that program ran again and succeeded. Before, any later shell command counted, so a failed test run followed by an `ls` read as recovered.
+- eb3800c: The Errors tab groups a failed shell command by the program it ran (`pnpm run · test`, `git push`) instead of by `Bash`, and a failure counts as recovered only when the next call of that program, doing the same kind of work, did not fail. Before, any later shell command counted, so a failed test run followed by an `ls` read as recovered.
 - 397d069: The dashboard's tool-errors note names the program that failed most, such as `worst: pnpm failed 23×`, instead of the shell it ran in (`worst: Bash failed 41×`). Sessions recorded before shell commands were classified still count under the tool name.
 
 ## 0.1.0-alpha.6
