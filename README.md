@@ -13,7 +13,7 @@ Needs Node.js 22.22 or newer.
 
 ![Five steps: npx runray demo, the dashboard with $163 of $484 burned, one session's Waste tab, the leak rail, and a finding with the calls behind it](https://raw.githubusercontent.com/RunRay/runray/main/docs/images/demo.gif)
 
-**Status: alpha.** Everything on this page works in `runray@0.1.0-alpha.6`. It is an alpha because the log formats it reads are undocumented and change with every agent release, so some session somewhere will parse oddly. When one does, [open an issue](https://github.com/RunRay/runray/issues) with your `runray --version` and the agent that wrote the log.
+**Status: alpha.** Everything on this page works in `runray@0.1.0-alpha.7`. It is an alpha because the log formats it reads are undocumented and change with every agent release, so some session somewhere will parse oddly. When one does, [open an issue](https://github.com/RunRay/runray/issues) with your `runray --version` and the agent that wrote the log.
 
 ## Why
 
