@@ -400,8 +400,14 @@ There one `llm_call` is emitted per `token_count` event whose
 `info.total_token_usage` differs from the previous one, with tokens from
 `info.last_token_usage` and a span id derived from the thread id and the
 record's ordinal. 1,443 of 9,037 `token_count` events repeat the previous
-total and are skipped; an event with `info: null` is skipped. When a file has
-usage records, `token_count` events are ignored.
+total and are skipped; an event with `info: null` is skipped. The era is a
+turn's, not a file's: the `token_count` events of a turn that has a usage
+record are ignored, and a turn without one is read from its events. This
+was per file until the review of the pull request, where a legacy session
+resumed on a newer CLI would have lost the calls of its earlier turns;
+none of the 250 files mixes the eras, and the build of the surveyed
+machine is the same either way (2026-12-12: 13,545 calls from usage
+records, 1,518 from token events, no run with both).
 
 The legacy era writes its records in two orders. CLI 0.47 writes a
 response's token event before the response's items, which it records in one
@@ -534,7 +540,7 @@ the call's id. The outcome is read from the output:
 
 | output | seen | outcome |
 |---|---|---|
-| `Script completed` / `Script running with cell ID N` / `Script terminated`, then `Wall time N seconds`, `Output:` | scripts and `wait` | `ok` |
+| `Script completed` / `Script running with cell ID N` / `Script terminated`, then `Wall time N seconds`, `Output:` | scripts and `wait` | `ok`; `Script terminated` answers a `wait` with `terminate: true` (2 of 2, checked in the review of the pull request), so the call did what the model asked |
 | `Script failed`, same head | 120 | `error`, preview from the text after the head |
 | JSON `{output, metadata: {exit_code, duration_seconds}}` | 981 legacy `shell` and `apply_patch` calls | `tool.exitCode`, `error` when non-zero |
 | `Exit code: N`, `Wall time: N seconds`, `Output:` | 354 legacy `shell_command` and `apply_patch` calls | the same, from the head |
@@ -1115,7 +1121,8 @@ other sources do.
     of the 36 child files with no turn holds a usage record or a token
     event.
   - A legacy root with work and no turn record is skipped as a session not
-    begun, and a file that changes token era keeps the later era only.
+    begun. (A file that changes token era used to keep the later era only;
+    since the review of the pull request the era is read per turn, T4.)
 
 ## Migration Plan
 

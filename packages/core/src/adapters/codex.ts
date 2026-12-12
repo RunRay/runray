@@ -215,6 +215,46 @@ async function statInto(
   return { mtimeMs, sizeBytes };
 }
 
+/**
+ * The first records read by earlier scans, by path, kept while the file's
+ * modification time and size stay the same. `view` scans again on every
+ * rebuild, and without this each scan opens every rollout and decompresses
+ * the first frame of every `.jsonl.zst`, thousands of them on a long
+ * history. A file whose time or size moved is read again; one a scan no
+ * longer finds is dropped, so the cache never holds more than a scan does.
+ */
+const headCache = new Map<
+  string,
+  { mtimeMs: number; size: number; head: RolloutHead }
+>();
+
+async function cachedHead(file: string): Promise<RolloutHead> {
+  let mtimeMs: number;
+  let size: number;
+  try {
+    const s = await stat(file);
+    mtimeMs = s.mtimeMs;
+    size = s.size;
+  } catch {
+    headCache.delete(file);
+    return readHead(file);
+  }
+  const known = headCache.get(file);
+  if (known !== undefined && known.mtimeMs === mtimeMs && known.size === size) {
+    return known.head;
+  }
+  const head = await readHead(file);
+  headCache.set(file, { mtimeMs, size, head });
+  return head;
+}
+
+/** Forgets the heads of files a scan did not find. */
+function forgetHeadsBut(found: ReadonlySet<string>): void {
+  for (const file of headCache.keys()) {
+    if (!found.has(file)) headCache.delete(file);
+  }
+}
+
 function byText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -226,6 +266,7 @@ async function detect(roots: string[]): Promise<Candidate[]> {
     for (const file of await findRollouts(root)) found.add(file);
   }
   const files = [...found].sort(byText);
+  forgetHeadsBut(found);
 
   // One file per thread. A thread in both forms is read from the plain file,
   // the one a live session appends to; between two files of the same form
@@ -234,7 +275,7 @@ async function detect(roots: string[]): Promise<Candidate[]> {
   const parentOfThread = new Map<string, string>();
   const unidentified: string[] = [];
   for (const file of files) {
-    const head = await readHead(file);
+    const head = await cachedHead(file);
     if (head.threadId === undefined) {
       unidentified.push(file);
       continue;
@@ -306,6 +347,10 @@ class NotARollout extends Error {
     super(`not a Codex rollout: ${why}`);
   }
 }
+
+/** Spans whose start was worked out as their end less a duration, not read
+ * from a record. Such a start must not move a container (`span-time.ts`). */
+const COMPUTED_START = new WeakSet<RawSpan>();
 
 interface ParseContext {
   spans: RawSpan[];
@@ -1077,6 +1122,10 @@ function changeAttributes(
 //   Exit code: 1
 //   Wall time: 1.4 seconds
 //   Output:
+// `Script terminated` is `ok`: it answers a `wait` call that asked for the
+// running script to be stopped (`terminate: true`), so the call did what
+// the model asked. Both of the 2 surveyed were that, with nothing after the
+// head; a script the harness killed on its own was not seen.
 const SCRIPT_HEAD =
   /^Script (completed|failed|terminated|running with cell ID \d+)$/;
 const EXIT_HEAD = /^Exit code: (-?\d+)$/;
@@ -1299,11 +1348,18 @@ async function emitThread(
     return undefined;
   };
 
-  // Both eras are followed while reading, because which one a file is in is
-  // known only at its end: a file with usage records ignores token events.
+  // Both eras are followed while reading, because which one a turn is in is
+  // known only when the file has been read: a turn with a usage record
+  // ignores its token events. The era is the turn's, not the file's: a
+  // legacy session resumed on a newer CLI appends turns with usage records
+  // to a file whose earlier turns have token events only, and those turns'
+  // calls are kept (none of the 250 surveyed files does this).
   let response = newResponse(undefined);
   let legacyResponse = newResponse(undefined);
-  const legacyCalls: RawSpan[] = [];
+  const legacyCalls: { span: RawSpan; turn: TurnState | undefined }[] = [];
+  /** Turns a usage record was read for. */
+  const usageTurns = new Set<TurnState | undefined>();
+  let usageRecords = 0;
   let lastThreadTotal: string | undefined;
   // A legacy rollout writes a response's token event on either side of the
   // response's items: before them in CLI 0.47, which records the items in
@@ -1530,8 +1586,6 @@ async function emitThread(
         // the running counter: the only token source of a legacy rollout
         const info = isObj(payload.info) ? payload.info : undefined;
         if (info === undefined || !isObj(info.last_token_usage)) continue;
-        // a file with a usage record is not legacy: nothing to follow
-        if (summary.llmCalls > 0) continue;
         const total = JSON.stringify(info.total_token_usage);
         if (total === lastThreadTotal) continue; // repeated: no new response
         lastThreadTotal = total;
@@ -1540,6 +1594,10 @@ async function emitThread(
         // had reached. It is the baseline the next event is compared with,
         // never a call, or the parent's tokens would be counted twice.
         if (summary.turns === 0) continue;
+        // a turn that has a usage record is in the usage era: its token
+        // events repeat what the records say
+        const turnNow = current ?? latest;
+        if (usageTurns.has(turnNow)) continue;
         const ordinal = num(record.ordinal);
         tokenFirst ??= !wroteInTurn;
         // token first: what has been read since the last event belongs to
@@ -1549,7 +1607,7 @@ async function emitThread(
           : legacyResponse;
         const span = llmCall(
           `${summary.threadId}:tokens:${ordinal ?? `line-${line}`}`,
-          current ?? latest,
+          turnNow,
           undefined,
           info.last_token_usage,
           read,
@@ -1557,7 +1615,7 @@ async function emitThread(
           line,
           session,
         );
-        legacyCalls.push(span);
+        legacyCalls.push({ span, turn: turnNow });
         // the call is that of the items read before it, or (token first)
         // of the items still to come
         const next = newResponse(at ?? lastAt);
@@ -1659,8 +1717,13 @@ async function emitThread(
             provenance: { file, line },
           },
         });
+        const actionSpan = toolSpans.at(-1)?.span;
+        // a start worked out as end less duration moves no container
+        if (began === undefined && tookMs !== undefined && actionSpan) {
+          COMPUTED_START.add(actionSpan);
+        }
         // an action that carries its call's id is that call, done
-        if (named !== undefined) named.own = toolSpans.at(-1)?.span;
+        if (named !== undefined) named.own = actionSpan;
       }
     } else if (type === 'turn_context') {
       const model = str(payload.model);
@@ -1676,9 +1739,9 @@ async function emitThread(
       const turn =
         (namedTurnId === undefined ? undefined : turns.get(namedTurnId)) ??
         latest;
-      summary.llmCalls++;
-      // what the token events gave so far is of no use any more
-      if (summary.llmCalls === 1) legacyCalls.length = 0;
+      usageRecords++;
+      // the turn is in the usage era: its token events are left out
+      usageTurns.add(turn);
       const span = llmCall(
         str(payload.response_id) ?? `${summary.threadId}:response:${line}`,
         turn,
@@ -1849,14 +1912,19 @@ async function emitThread(
       if (turn.span.status === 'error') session.status = 'error';
     }
   }
-  const usageEra = summary.llmCalls > 0;
-  if (!usageEra) {
-    // no usage record in the file: a legacy rollout, read from its counter
-    summary.llmCalls = legacyCalls.length;
-    // one at a time: a spread of a list as long as the file overflows the
-    // call stack past some hundred thousand entries
-    for (const call of legacyCalls) ctx.spans.push(call);
+  // A turn with no usage record is read from its running counter: every
+  // turn of a legacy rollout, and the earlier turns of a legacy session
+  // resumed on a newer CLI. One at a time: a spread of a list as long as the
+  // file overflows the call stack past some hundred thousand entries.
+  summary.llmCalls = usageRecords;
+  for (const { span, turn } of legacyCalls) {
+    if (usageTurns.has(turn)) continue;
+    summary.llmCalls++;
+    ctx.spans.push(span);
   }
+  /** Whether a call's response is a usage record's or a token event's. */
+  const viaUsage = (turn: TurnState | undefined): boolean =>
+    usageTurns.has(turn) || (turn === undefined && usageRecords > 0);
 
   // A call nothing was attributed to is a span of its own, named after the
   // call: a script that only polled a process, a `wait`, an `update_plan`,
@@ -1923,6 +1991,14 @@ async function emitThread(
         provenance: { file, line: call.line },
       },
     });
+    const callSpan = toolSpans.at(-1)?.span;
+    if (
+      callSpan &&
+      endedAt !== undefined &&
+      outcome?.durationMs !== undefined
+    ) {
+      COMPUTED_START.add(callSpan);
+    }
   }
 
   // A tool span hangs from the `llm_call` of the response that made its
@@ -1931,7 +2007,9 @@ async function emitThread(
   // stays where it was put: on its turn, or on the session.
   for (const { span, call } of toolSpans) {
     if (call !== undefined) {
-      const made = usageEra ? call.response.span : call.legacyResponse.span;
+      const made = viaUsage(call.turn)
+        ? call.response.span
+        : call.legacyResponse.span;
       span.parentId = made?.id ?? call.turn?.span.id ?? session.id;
     }
     ctx.spans.push(span);
@@ -2132,11 +2210,15 @@ async function parse(
   // a child thread can outlast the last record of its parent's file, and an
   // action's own end time can fall after the record that reports it. A
   // subagent also starts no later: its span opens with the thread's first
-  // turn, and a file may hold a call recorded before that. The session
-  // starts with its file, and turns stay as the rollout brackets them.
+  // turn, and a file may hold a call recorded before that. Only a recorded
+  // time moves it: a start worked out as an end less a duration does not,
+  // or a reviewer's first command could open the reviewer before it was
+  // consulted. The session starts with its file, and turns stay as the
+  // rollout brackets them.
   extendContainers(
     ctx.spans,
-    (_span, container) => container.kind === 'subagent',
+    (span, container) =>
+      container.kind === 'subagent' && !COMPUTED_START.has(span),
   );
   return {
     source: {

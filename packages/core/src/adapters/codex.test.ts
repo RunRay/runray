@@ -341,6 +341,27 @@ describe('codex detect', () => {
     for (const c of candidates) expect(c.files).toEqual([c.runRef]);
   });
 
+  it('reads a rollout head once while the file keeps its time and size', async () => {
+    const dir = tempDir();
+    const child = rollout(dir, CHILD, { parent: ROOT });
+    const root = rollout(dir, ROOT);
+    // a whole second, so that setting it again gives the same time back
+    const stamp = new Date('2026-10-13T09:00:00Z');
+    utimesSync(child, stamp, stamp);
+    expect((await detect(dir)).map((c) => c.files)).toEqual([[root, child]]);
+    // the same bytes count, another parent, the old time: the head read by
+    // the first scan stands, which is what a scan that skips the read sees
+    writeFileSync(child, meta(CHILD, OTHER));
+    utimesSync(child, stamp, stamp);
+    expect((await detect(dir)).map((c) => c.files)).toEqual([[root, child]]);
+    // a new time: the head is read again, and the child stands alone
+    const later = new Date(stamp.getTime() + 60_000);
+    utimesSync(child, later, later);
+    expect((await detect(dir)).map((c) => c.runRef).sort()).toEqual(
+      [child, root].sort(),
+    );
+  });
+
   it('leaves raw/ and node_modules trees alone', async () => {
     const dir = tempDir();
     const file = rollout(dir, ROOT);
@@ -1642,6 +1663,62 @@ describe('codex legacy token events', () => {
     expect(normalize(priceRun(raw)).totals.tokens.total).toBe(220);
   });
 
+  it('keeps the token-event calls of the turns a resumed legacy session wrote before its usage records', async () => {
+    // a session begun on an older CLI (token events only) and resumed with
+    // `codex resume` on a newer one, which appends turns with usage records
+    const { raw } = await parseLines([
+      sessionMeta(0),
+      started(1, TURN_A),
+      turnContext(1, 'gpt-5'),
+      functionCall(2, 'call_1', 'shell', { command: ['bash', '-lc', 'ls'] }),
+      tokenCount(3, usageOf(1_000, 400, 50, 20), 1_050),
+      functionOutput(
+        4,
+        'call_1',
+        '{"output":"a.ts","metadata":{"exit_code":0}}',
+      ),
+      tokenCount(5, usageOf(2_000, 1_000, 80, 0), 3_130),
+      completed(6, TURN_A),
+      started(10, TURN_B),
+      turnContext(10, 'gpt-5.2-codex', TURN_B),
+      usageRecord(12, TURN_B, 'resp_1'),
+      // the newer CLI still writes the running counter: not a second call
+      tokenCount(12, SMALL, 3_240),
+      completed(13, TURN_B),
+    ]);
+    // in start order: a raw run lists the token-event calls last
+    const calls = [...llmCallsOf(raw)].sort((x, y) =>
+      x.startedAt.localeCompare(y.startedAt),
+    );
+    expect(calls.map((s) => [s.parentId, s.name])).toEqual([
+      [TURN_A, 'gpt-5'],
+      [TURN_A, 'gpt-5'],
+      [TURN_B, 'gpt-5.2-codex'],
+    ]);
+    expect(calls[2]?.id).toBe('resp_1');
+    // the earlier turn's command hangs on the call that made it
+    expect(toolsOf(raw)).toMatchObject([
+      { id: 'call_1', parentId: calls[0]?.id },
+    ]);
+    const run = normalize(priceRun(raw));
+    expect(run.totals.counts.llmCalls).toBe(3);
+    expect(run.totals.tokens.total).toBe(3_240);
+  });
+
+  it('ignores the token events of a turn that has a usage record, wherever they stand', async () => {
+    const { raw } = await parseLines([
+      sessionMeta(0),
+      started(1, TURN_A),
+      turnContext(1, 'gpt-5.2-codex', TURN_A),
+      // before the turn's first usage record
+      tokenCount(2, SMALL, 110),
+      usageRecord(2, TURN_A, 'resp_1'),
+      completed(3, TURN_A),
+    ]);
+    expect(llmCallsOf(raw).map((s) => s.id)).toEqual(['resp_1']);
+    expect(normalize(priceRun(raw)).totals.tokens.total).toBe(110);
+  });
+
   it('does not take the counter a child thread inherited for a call of its own', async () => {
     // A reviewer thread opens with the total and the last usage its parent
     // had reached. Here its only turn was aborted before any usage record
@@ -2364,6 +2441,8 @@ describe('codex tool spans', () => {
         'Script running with cell ID 3\nWall time 30.0 seconds\nOutput:\n',
       ),
     ).toMatchObject({ status: 'ok', tool: { isError: false } });
+    // the answer to a `wait` that asked for the script to be stopped: the
+    // call did what the model asked
     expect(
       await outcome(
         'wait',
@@ -4180,6 +4259,27 @@ describe('codex child threads', () => {
         file: files[1],
       },
     ]);
+  });
+
+  it('lets no start worked out from a duration open the reviewer before it was consulted', async () => {
+    const lines = reviewer(35, { root: TURN_B });
+    // a command with no start of its own, ended at second 38 after 20 s:
+    // its start is worked out as second 18, before the thread's first turn
+    lines.splice(
+      4,
+      0,
+      rec(38, 'event_msg', {
+        type: 'item_completed',
+        thread_id: CHILD,
+        turn_id: TURN_R,
+        item: command('exec-r', { duration: { secs: 20, nanos: 0 } }),
+        completed_at_ms: Date.parse(at(38)),
+      }),
+    );
+    const { raw } = await parseThreads(twoTurnRoot(), [[CHILD, lines]]);
+    const action = raw.spans.find((s) => s.id === 'exec-r');
+    expect(action?.startedAt).toBe(at(18));
+    expect(subagentsOf(raw)[0]?.startedAt).toBe(at(35));
   });
 
   it('counts the tokens of the reviewer in the run, and one subagent', async () => {

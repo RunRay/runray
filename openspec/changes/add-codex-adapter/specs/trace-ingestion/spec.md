@@ -214,13 +214,13 @@ output, none below zero. The five SHALL sum to the record's total.
 - THEN `input` is zero, not negative, and the run still validates
 
 ### Requirement: Legacy Codex token events
-For a rollout that has no per-response usage records, the adapter SHALL emit
+For a turn that has no per-response usage record, the adapter SHALL emit
 one `llm_call` per running token event whose thread total differs from the
 previous event's, using that event's last-response counters. Repeated events
 and events with no counters SHALL be skipped. A token event before the
 rollout's first turn SHALL NOT become a call: it is the total the thread
-started from. In a rollout that has usage records, running token events
-SHALL be ignored.
+started from. The running token events of a turn that has a usage record
+SHALL be ignored, wherever they stand in the turn.
 
 #### Scenario: Repeated event
 - GIVEN a legacy rollout with two consecutive token events showing the same
@@ -232,6 +232,13 @@ SHALL be ignored.
 - GIVEN a rollout with usage records and running token events
 - WHEN it is parsed
 - THEN the number of `llm_call` spans equals the number of usage records
+
+#### Scenario: Legacy session resumed on a newer CLI
+- GIVEN a rollout whose first turn has running token events only and whose
+  later turn, appended by a newer CLI, has usage records
+- WHEN it is parsed
+- THEN the first turn has one `llm_call` per new running total, the later
+  turn one per usage record, and the run's tokens are the sum of both
 
 #### Scenario: Inherited counter
 - GIVEN a child rollout with no usage records whose first token event comes
