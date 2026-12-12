@@ -407,7 +407,7 @@ export function Waterfall({ run }: { run: Run }) {
                   }
                   rollup={
                     row.span.kind === 'subagent' || row.span.kind === 'session'
-                      ? rollups.get(row.span.id)
+                      ? rollups.get(row.span)
                       : undefined
                   }
                   range={range}

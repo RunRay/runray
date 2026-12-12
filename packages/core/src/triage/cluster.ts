@@ -38,6 +38,13 @@ import {
  * is never part of it. A shell call without tool-usage
  * attributes (a trace from before commands were classified) is keyed on the
  * harness tool name, as every other call is.
+ *
+ * A failed turn is a failed model call when no model call beneath it failed:
+ * Codex records a refused or broken request on the turn, with a code in
+ * `statusReason`, and its calls stay `ok`. It is triaged as a model call
+ * (cluster kind `llm_call`, named by the model the thread was running on),
+ * so a usage limit shows where the person looks for it. A turn above a
+ * failed call is left out: that failure is counted already.
  */
 
 export type RecoveryKind = 'ok' | 'error' | 'none';
@@ -124,11 +131,32 @@ function round6(n: number): number {
   return Math.round(n * 1e6) / 1e6;
 }
 
-function isFailure(s: Span): boolean {
+function isFailedCall(s: Span): boolean {
   return (
     s.status === 'error' &&
     (s.kind === 'tool_call' || s.kind === 'mcp_call' || s.kind === 'llm_call')
   );
+}
+
+/** Failed turns that stand for a failed model call: none of the model calls
+ * beneath them failed, so nothing else reports the failure. */
+function failedTurnsAsModelCalls(run: Run): Set<string> {
+  const byId = new Map(run.spans.map((s) => [s.id, s]));
+  const covered = new Set<string>();
+  for (const s of run.spans) {
+    if (s.kind !== 'llm_call' || s.status !== 'error') continue;
+    let cur = s.parentId;
+    while (cur !== null) {
+      covered.add(cur);
+      cur = byId.get(cur)?.parentId ?? null;
+    }
+  }
+  const out = new Set<string>();
+  for (const s of run.spans) {
+    if (s.kind === 'turn' && s.status === 'error' && !covered.has(s.id))
+      out.add(s.id);
+  }
+  return out;
 }
 
 /** The program a classified shell call ran; undefined for any other call. */
@@ -157,15 +185,22 @@ function sameToolKey(s: Span, program: ClusterProgram | undefined): string {
 export function triageRun(run: Run): RunTriage {
   const scopeOf = buildScopeIndex(run);
   const spans = chronological(run.spans);
+  const failedTurns = failedTurnsAsModelCalls(run);
   const llmsByScope = new Map<string, Span[]>();
   const sameKindByScope = new Map<string, Span[]>();
   // by span object, not id: an id is not guaranteed unique across a run
   const programs = new Map<Span, ClusterProgram>();
   let cancelled = 0;
   for (const s of spans) {
-    // "calls you declined": a hook the harness cancelled on a timeout is
-    // not one of them
-    if (s.status === 'cancelled' && s.kind !== 'hook') cancelled++;
+    // "calls you declined": a tool or MCP call. A hook the harness
+    // cancelled on a timeout is not one of them, and neither is a turn the
+    // person interrupted (Codex records that on the turn): stopping the
+    // agent declines no call
+    if (
+      s.status === 'cancelled' &&
+      (s.kind === 'tool_call' || s.kind === 'mcp_call')
+    )
+      cancelled++;
     const scope = scopeOf.get(s.id) ?? s.id;
     if (s.kind === 'llm_call') {
       const list = llmsByScope.get(scope) ?? [];
@@ -203,10 +238,15 @@ export function triageRun(run: Run): RunTriage {
   let redacted = false;
 
   for (const s of spans) {
-    if (!isFailure(s)) continue;
-    if (s.kind === 'llm_call') modelErrors++;
+    const turn = failedTurns.has(s.id);
+    if (!turn && !isFailedCall(s)) continue;
+    const modelCall = turn || s.kind === 'llm_call';
+    if (modelCall) modelErrors++;
     else toolErrors++;
-    const preview = s.content?.outputPreview;
+    // a turn carries no text; its code is what the harness said about it
+    const text = s.content?.outputPreview;
+    const preview =
+      turn && typeof text !== 'string' ? (s.statusReason ?? text) : text;
     if (typeof preview !== 'string' || preview.trim() === '') redacted = true;
 
     const scope = scopeOf.get(s.id) ?? s.id;
@@ -226,12 +266,19 @@ export function triageRun(run: Run): RunTriage {
 
     // recovery: the next call of the same tool — for a classified shell
     // call, the same program doing the same kind of work — or the next
-    // model call
+    // model call. After a failed turn that is the first model call of the
+    // thread that starts once the turn is over
     const program = programs.get(s);
     const peers =
-      sameKindByScope.get(`${scope}|${sameToolKey(s, program)}`) ?? [];
+      sameKindByScope.get(
+        `${scope}|${modelCall ? 'llm' : sameToolKey(s, program)}`,
+      ) ?? [];
     const idx = peers.indexOf(s);
-    const next = idx >= 0 ? peers[idx + 1] : undefined;
+    const next = turn
+      ? peers.find((p) => startMs(p) >= after)
+      : idx >= 0
+        ? peers[idx + 1]
+        : undefined;
     const recovery: ErrorOccurrence['recovery'] =
       next === undefined
         ? { kind: 'none' }
@@ -242,7 +289,14 @@ export function triageRun(run: Run): RunTriage {
           };
     if (recovery.kind === 'ok') recovered++;
 
-    const tool = s.kind === 'llm_call' ? (s.llm?.model ?? s.name) : s.name;
+    // a turn is named by the model its thread was running on: the last
+    // model call that started before the turn was over, or else the next
+    let tool = s.name;
+    if (s.kind === 'llm_call') tool = s.llm?.model ?? s.name;
+    else if (turn) {
+      const before = peers.filter((p) => startMs(p) < after);
+      tool = (before[before.length - 1] ?? next)?.llm?.model ?? s.name;
+    }
     const key =
       program === undefined
         ? `${classId}|${tool}`
@@ -264,7 +318,7 @@ export function triageRun(run: Run): RunTriage {
         label: ERROR_CLASS_META[classId].label,
         tool,
         ...(program === undefined ? {} : { program }),
-        kind: s.kind,
+        kind: turn ? 'llm_call' : s.kind,
         mcpServer: s.tool?.mcpServer,
         occurrences: [occurrence],
         count: 1,
