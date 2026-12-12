@@ -8,6 +8,7 @@ import {
   insightsBySpan,
   laneMarks,
   matchingSpanIds,
+  type SubtreeRollup,
   subagentRails,
   subagentSpanIds,
   subtreeRollups,
@@ -208,6 +209,12 @@ describe('subagentRails', () => {
 });
 
 describe('subtreeRollups (D3)', () => {
+  /** The rollup of the span with this id (the first, if several share it). */
+  const of = (
+    rollups: Map<Span, SubtreeRollup>,
+    spans: readonly Span[],
+    id: string,
+  ) => rollups.get(spans.find((s) => s.id === id) as Span);
   const llmStub = (
     id: string,
     parentId: string,
@@ -244,20 +251,20 @@ describe('subtreeRollups (D3)', () => {
       llmStub('l3', 'root', { input: 50, output: 5, cacheRead: 0 }, 0.25),
     ];
     const rollups = subtreeRollups(spans);
-    expect(rollups.get('inner')).toEqual({
+    expect(of(rollups, spans, 'inner')).toEqual({
       costUSD: 0,
       unpricedCalls: 1,
       tokens: 250,
       llmCalls: 1,
     });
-    expect(rollups.get('sub')).toEqual({
+    expect(of(rollups, spans, 'sub')).toEqual({
       costUSD: 0.5,
       unpricedCalls: 1,
       tokens: 365,
       llmCalls: 2,
     });
-    expect(rollups.get('root')?.costUSD).toBeCloseTo(0.75, 6);
-    expect(rollups.get('root')?.llmCalls).toBe(3);
+    expect(of(rollups, spans, 'root')?.costUSD).toBeCloseTo(0.75, 6);
+    expect(of(rollups, spans, 'root')?.llmCalls).toBe(3);
   });
 
   it('counts a child that stands before its parent in the list', () => {
@@ -275,16 +282,41 @@ describe('subtreeRollups (D3)', () => {
     ];
     const whole = { costUSD: 0.5, unpricedCalls: 1, tokens: 175, llmCalls: 3 };
     const rollups = subtreeRollups(spans);
-    expect(rollups.get('turn')).toEqual(whole);
-    expect(rollups.get('root')).toEqual(whole);
-    expect(rollups.get('a-tool')).toEqual({
+    expect(of(rollups, spans, 'turn')).toEqual(whole);
+    expect(of(rollups, spans, 'root')).toEqual(whole);
+    expect(of(rollups, spans, 'a-tool')).toEqual({
       costUSD: 0,
       unpricedCalls: 0,
       tokens: 0,
       llmCalls: 0,
     });
     // the same totals whatever order the spans come in
-    expect(subtreeRollups([...spans].reverse())).toEqual(rollups);
+    const reversed = subtreeRollups([...spans].reverse());
+    for (const span of spans) {
+      expect(reversed.get(span), span.id).toEqual(rollups.get(span));
+    }
+  });
+
+  it('counts two spans that share an id as two rows, and a child once', () => {
+    // an imported trace can repeat an id; each span is a row of its own
+    const spans = [
+      stubSpan({ id: 'root', parentId: null, kind: 'session' }),
+      stubSpan({ id: 'dup', parentId: 'root', kind: 'subagent' }),
+      llmStub('l1', 'dup', { input: 10, output: 0, cacheRead: 0 }, 0.1),
+      stubSpan({ id: 'dup', parentId: 'root', kind: 'subagent' }),
+      llmStub('l2', 'root', { input: 20, output: 0, cacheRead: 0 }, 0.2),
+    ];
+    const rollups = subtreeRollups(spans);
+    expect(rollups.size).toBe(5);
+    expect(rollups.get(spans[1] as Span)?.costUSD).toBe(0.1);
+    expect(rollups.get(spans[3] as Span)?.costUSD).toBe(0);
+    // every call once in the run's total, not once per span named dup
+    expect(rollups.get(spans[0] as Span)).toEqual({
+      costUSD: 0.3,
+      unpricedCalls: 0,
+      tokens: 30,
+      llmCalls: 2,
+    });
   });
 
   it('leaves a span whose parent is not in the run a root of its own', () => {
@@ -293,8 +325,8 @@ describe('subtreeRollups (D3)', () => {
       stubSpan({ id: 'root', parentId: null, kind: 'session' }),
     ];
     const rollups = subtreeRollups(spans);
-    expect(rollups.get('orphan')?.costUSD).toBe(0.2);
-    expect(rollups.get('root')?.costUSD).toBe(0);
+    expect(of(rollups, spans, 'orphan')?.costUSD).toBe(0.2);
+    expect(of(rollups, spans, 'root')?.costUSD).toBe(0);
   });
 });
 

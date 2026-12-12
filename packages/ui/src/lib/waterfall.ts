@@ -233,16 +233,23 @@ export interface SubtreeRollup {
 
 export function subtreeRollups(
   spans: readonly Span[],
-): Map<string, SubtreeRollup> {
-  const rollups = new Map<string, SubtreeRollup>();
-  const byId = new Map<string, Span>();
-  for (const span of spans) byId.set(span.id, span);
+): Map<Span, SubtreeRollup> {
+  const rollups = new Map<Span, SubtreeRollup>();
+  // A child hangs on the first span with its parent's id. Ids are not
+  // guaranteed unique across a run (an imported trace can repeat one), so
+  // totals are kept per span object: two spans that share an id are two
+  // rows, each counted once, and a child is counted under one of them.
+  const firstById = new Map<string, Span>();
+  for (const span of spans) {
+    if (!firstById.has(span.id)) firstById.set(span.id, span);
+  }
   // every span's own figures, and who hangs on whom
-  const childrenOf = new Map<string, string[]>();
-  const walk: string[] = [];
-  for (const span of byId.values()) {
+  const childrenOf = new Map<Span, Span[]>();
+  const walk: Span[] = [];
+  for (const span of spans) {
+    if (rollups.has(span)) continue; // the same object listed twice
     const own = { costUSD: 0, unpricedCalls: 0, tokens: 0, llmCalls: 0 };
-    rollups.set(span.id, own);
+    rollups.set(span, own);
     if (span.kind === 'llm_call' && span.llm !== undefined) {
       own.llmCalls += 1;
       const t = span.llm.tokens;
@@ -251,31 +258,33 @@ export function subtreeRollups(
       if (span.llm.costSource === 'unknown') own.unpricedCalls += 1;
       else own.costUSD += span.llm.costUSD ?? 0;
     }
-    if (span.parentId !== null && byId.has(span.parentId)) {
-      const siblings = childrenOf.get(span.parentId);
-      if (siblings === undefined) childrenOf.set(span.parentId, [span.id]);
-      else siblings.push(span.id);
-    } else walk.push(span.id); // a root: the walk starts here
+    const parent =
+      span.parentId === null ? undefined : firstById.get(span.parentId);
+    if (parent !== undefined && parent !== span) {
+      const siblings = childrenOf.get(parent);
+      if (siblings === undefined) childrenOf.set(parent, [span]);
+      else siblings.push(span);
+    } else walk.push(span); // a root: the walk starts here
   }
   // down from the roots: a span is reached after its parent, always
   for (let i = 0; i < walk.length; i++) {
-    for (const child of childrenOf.get(walk[i] as string) ?? []) {
+    for (const child of childrenOf.get(walk[i] as Span) ?? []) {
       walk.push(child);
     }
   }
   // and back up: each span into its parent, its own subtree already whole
   for (let i = walk.length - 1; i >= 0; i--) {
-    const span = byId.get(walk[i] as string);
-    const own = rollups.get(walk[i] as string);
-    if (span === undefined || own === undefined || span.parentId === null) {
-      continue;
-    }
-    const parent = rollups.get(span.parentId);
-    if (parent === undefined) continue;
-    parent.costUSD += own.costUSD;
-    parent.unpricedCalls += own.unpricedCalls;
-    parent.tokens += own.tokens;
-    parent.llmCalls += own.llmCalls;
+    const span = walk[i] as Span;
+    const own = rollups.get(span);
+    const parent =
+      span.parentId === null ? undefined : firstById.get(span.parentId);
+    if (own === undefined || parent === undefined || parent === span) continue;
+    const into = rollups.get(parent);
+    if (into === undefined) continue;
+    into.costUSD += own.costUSD;
+    into.unpricedCalls += own.unpricedCalls;
+    into.tokens += own.tokens;
+    into.llmCalls += own.llmCalls;
   }
   // display rounding once, at the boundary
   for (const rollup of rollups.values()) {
