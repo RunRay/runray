@@ -46,7 +46,9 @@ export function extendContainers(
           parent.startedAt = span.startedAt;
           parent.durationMs = durationBetween(parent.startedAt, parent.endedAt);
         }
-        if ((parent.endedAt ?? parent.startedAt) < end) {
+        // as instants, not as text: `…:00Z` and `…:00.500Z` sort the wrong
+        // way round as strings, and the adapters write both precisions
+        if (Date.parse(parent.endedAt ?? parent.startedAt) < Date.parse(end)) {
           parent.endedAt = end;
           parent.durationMs = durationBetween(parent.startedAt, end);
         }
