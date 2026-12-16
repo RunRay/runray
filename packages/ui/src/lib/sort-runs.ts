@@ -8,13 +8,7 @@ import type { Run } from '@runray/schema';
 import { runModels } from './overview';
 
 export type SortKey =
-  | 'date'
-  | 'project'
-  | 'title'
-  | 'models'
-  | 'duration'
-  | 'tokens'
-  | 'cost';
+  'date' | 'project' | 'title' | 'models' | 'duration' | 'tokens' | 'cost';
 export type SortDir = 'asc' | 'desc';
 
 export const DEFAULT_SORT: { key: SortKey; dir: SortDir } = {

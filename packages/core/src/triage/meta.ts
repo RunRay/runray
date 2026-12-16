@@ -15,12 +15,7 @@ import type { Playbook } from '../insights/meta.js';
  */
 
 export type ErrorOwner =
-  | 'you'
-  | 'tooling'
-  | 'agent'
-  | 'model'
-  | 'work'
-  | 'unknown';
+  'you' | 'tooling' | 'agent' | 'model' | 'work' | 'unknown';
 
 /** Triage order: the person's own levers first, noise last. */
 export const ERROR_OWNER_ORDER: readonly ErrorOwner[] = [

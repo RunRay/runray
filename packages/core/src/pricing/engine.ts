@@ -423,10 +423,7 @@ export interface RepricedSpan {
 }
 
 export type SubtreeRiskFlag =
-  | 'errors'
-  | 'tool-fanout'
-  | 'long-context'
-  | 'unpriced';
+  'errors' | 'tool-fanout' | 'long-context' | 'unpriced';
 
 export interface RepriceRiskThresholds {
   /** tool_call+mcp_call count at/above which a subtree is fanout-risky. */
