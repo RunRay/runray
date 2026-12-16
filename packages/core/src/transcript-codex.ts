@@ -31,8 +31,7 @@ import type { TranscriptProvenance, TranscriptSegment } from './transcript.js';
  */
 
 export type CodexSegments =
-  | { segments: TranscriptSegment[] }
-  | { unavailable: string };
+  { segments: TranscriptSegment[] } | { unavailable: string };
 
 type Json = Record<string, unknown>;
 

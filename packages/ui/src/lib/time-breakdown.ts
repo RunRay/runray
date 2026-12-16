@@ -26,11 +26,7 @@ import { computeTimeRange, spanEndMs, spanStartMs } from './waterfall';
 export const DEFAULT_IDLE_GAP_MS = 60_000;
 
 export type TimeCategory =
-  | 'model'
-  | 'tool'
-  | 'waiting'
-  | 'coordination'
-  | 'idle';
+  'model' | 'tool' | 'waiting' | 'coordination' | 'idle';
 
 /** Display order: what the session did, then what nobody did. */
 export const TIME_CATEGORIES: readonly TimeCategory[] = [
